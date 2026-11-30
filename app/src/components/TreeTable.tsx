@@ -262,18 +262,24 @@ export function TreeTable(p: TreeTableProps) {
                     >
                       {n.children.length ? (p.collapsed.has(n.occ.id) ? '▸' : '▾') : '·'}
                     </span>
-                    <span className="name-text" title={item.name}>
+                    {/* название сжимается, номер и ссылка остаются видимыми */}
+                    <span className="name-text" style={{ flex: '1 1 auto', minWidth: 0 }} title={item.name}>
                       <Highlight text={item.name} q={p.q} />
-                      {item.designation && (
-                        <span className="designation">
-                          <Highlight text={item.designation} q={p.q} />
-                        </span>
-                      )}
                     </span>
+                    {item.designation && (
+                      <span
+                        className="designation"
+                        style={{ flex: '0 0 auto' }}
+                        title={`Номер ТС: ${item.designation}`}
+                      >
+                        <Highlight text={item.designation} q={p.q} />
+                      </span>
+                    )}
                     {linkTarget && (
                       <button
                         title={`Относится к: ${linkTarget.name}. Нажмите, чтобы перейти`}
                         style={{
+                          flex: '0 0 auto',
                           marginLeft: 6,
                           border: 'none',
                           background: 'transparent',
@@ -281,7 +287,7 @@ export function TreeTable(p: TreeTableProps) {
                           cursor: 'pointer',
                           fontSize: 10.5,
                           padding: 0,
-                          maxWidth: 150,
+                          maxWidth: 130,
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
