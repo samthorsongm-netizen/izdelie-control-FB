@@ -8,6 +8,7 @@ import {
   getDoc,
   getDocs,
   limit as qLimit,
+  onSnapshot,
   orderBy,
   query,
   runTransaction,
@@ -308,26 +309,23 @@ export const firebaseRepo: Repo = {
     return snap.docs.map((x) => x.data() as Omit<EventLog, 'id'>).filter((e) => e.product_id === productId)
   },
 
-  // опрос без наслоения: следующий тик только после завершения предыдущего
-  subscribe(_productId, cb) {
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const tick = async () => {
-      if (stopped) return
-      const startedAt = Date.now()
-      let ok = true
-      try {
-        await cb()
-      } catch {
-        ok = false
-      }
-      if (stopped) return
-      timer = setTimeout(tick, ok ? Math.max(5000 - (Date.now() - startedAt), 0) : 15000)
-    }
-    timer = setTimeout(tick, 5000)
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
+  // Firestore сам присылает изменения: чтение списывается только когда данные
+  // реально поменялись, а не каждые 5 секунд впустую.
+  subscribe(productId, cb) {
+    let first = true
+    return onSnapshot(
+      doc(db(), 'snapshots', productId),
+      () => {
+        // первое срабатывание — сразу после открытия, данные уже загружены
+        if (first) {
+          first = false
+          return
+        }
+        void cb()
+      },
+      () => {
+        /* обрыв канала не ломает экран: следующая правка снова его поднимет */
+      },
+    )
   },
 }
