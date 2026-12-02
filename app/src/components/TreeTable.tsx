@@ -13,6 +13,10 @@ export interface TreeTableProps {
   collapsed: Set<string>
   q: string
   selected: string | null
+  /** связанные строки: компоненты выбранной сборки либо её родитель с компонентами */
+  related: Set<string>
+  /** строка, к которой только что перешли по ссылке — мигнёт и погаснет */
+  flash: string | null
   onSelect: (occId: string) => void
   onToggleCollapse: (occId: string) => void
   onToggleStage: (node: Node, stage: StageId) => void
@@ -209,18 +213,29 @@ export function TreeTable(p: TreeTableProps) {
             const canDropHere = !!dragId && dragId !== n.occ.id && n.depth > 0
             const dropPos = over?.id === n.occ.id ? over.pos : null
             const linkTarget = n.occ.link_item_id ? p.tree.byItemId.get(n.occ.link_item_id) : undefined
+            const isSel = p.selected === n.occ.id
+            const isFlash = p.flash === n.occ.id
+            const isRel = p.related.has(n.occ.id)
 
             return (
               <tr
                 key={n.occ.id}
                 data-occ={n.occ.id}
                 className={[
-                  p.selected === n.occ.id ? 'sel' : '',
+                  isSel ? 'sel' : '',
+                  isRel ? 'rel' : '',
                   n.depth === 0 ? 'root' : '',
                   dropPos === 'before' ? 'drop-before' : dropPos === 'after' ? 'drop-after' : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
+                style={
+                  isFlash
+                    ? { background: 'rgba(250, 204, 21, 0.30)' }
+                    : isRel
+                      ? { background: 'rgba(96, 165, 250, 0.13)' }
+                      : undefined
+                }
                 onClick={() => p.onSelect(n.occ.id)}
                 onDragOver={(e) => {
                   if (!canDropHere) return
