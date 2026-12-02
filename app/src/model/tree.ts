@@ -33,7 +33,7 @@ export function buildTree(items: Item[], occs: Occurrence[]): Tree {
   const visit = (o: Occurrence, depth: number, guard: Set<string>): Node => {
     const node: Node = { occ: o, item: byItemId.get(o.item_id)!, depth, children: [] }
     byOcc.set(o.id, node)
-    if (guard.has(o.id)) return node
+    if (guard.has(o.id)) return node // страховка от цикла в данных
     guard.add(o.id)
     for (const c of childrenOf.get(o.id) ?? []) node.children.push(visit(c, depth + 1, guard))
     return node
@@ -78,7 +78,32 @@ export function subtree(node: Node): Node[] {
 }
 
 /**
- * Готовность узла: своя и с детьми (среднее по разным позициям поддерева).
+ * Строки, которые подсвечиваем вместе с выбранной:
+ * сборка — все её компоненты; деталь — сборка-родитель и все её компоненты.
+ * Сама выбранная строка сюда не входит — у неё своё оформление.
+ */
+export function relatedOf(tree: Tree, occId: string): Set<string> {
+  const out = new Set<string>()
+  const node = tree.byOcc.get(occId)
+  if (!node) return out
+
+  const isAsm = node.item.kind === 'assembly' || node.item.kind === 'assembly_bch'
+  if (isAsm) {
+    for (const n of subtree(node)) if (n.occ.id !== occId) out.add(n.occ.id)
+    return out
+  }
+
+  const parent = node.occ.parent_id ? tree.byOcc.get(node.occ.parent_id) : null
+  if (parent) {
+    out.add(parent.occ.id)
+    for (const n of subtree(parent)) if (n.occ.id !== parent.occ.id && n.occ.id !== occId) out.add(n.occ.id)
+  }
+  return out
+}
+
+/**
+ * Готовность узла: своя (только его этапы) и с детьми (среднее по всем
+ * различным позициям поддерева — одна деталь считается один раз).
  */
 export function progress(node: Node): { own: number; withChildren: number; items: number } {
   const seen = new Map<string, Item>()
@@ -151,6 +176,44 @@ export function ancestorsOf(tree: Tree, occId: string): string[] {
   while (node?.occ.parent_id && guard++ < 64) {
     out.push(node.occ.parent_id)
     node = tree.byOcc.get(node.occ.parent_id)
+  }
+  return out
+}
+
+// ---------- общая структура у копий одного элемента ----------
+// Один номер ТС = один состав. Если сборка стоит в двух местах, правка состава
+// (добавить/удалить компонент) должна отражаться в обеих копиях.
+
+/** Другие вхождения того же элемента. */
+export function otherCopies(tree: Tree, occId: string): Occurrence[] {
+  const node = tree.byOcc.get(occId)
+  if (!node) return []
+  return (tree.usesOf.get(node.item.id) ?? []).filter((o) => o.id !== occId)
+}
+
+/**
+ * Вхождения того же дочернего элемента, которые стоят под другими копиями того же
+ * родителя. Именно их надо удалить/поправить вместе с правкой.
+ */
+export function siblingCopies(occs: Occurrence[], parentItemId: string, childItemId: string): string[] {
+  const parents = new Set(occs.filter((o) => o.item_id === parentItemId).map((o) => o.id))
+  return occs
+    .filter((o) => o.item_id === childItemId && o.parent_id && parents.has(o.parent_id))
+    .map((o) => o.id)
+}
+
+/** Глубина поддерева вхождения — для страховки от бесконечного клонирования. */
+export function subtreeIds(occs: Occurrence[], parentId: string, limit = 500): string[] {
+  const out: string[] = []
+  const stack = [parentId]
+  while (stack.length && out.length < limit) {
+    const cur = stack.pop()!
+    for (const o of occs) {
+      if (o.parent_id === cur) {
+        out.push(o.id)
+        stack.push(o.id)
+      }
+    }
   }
   return out
 }
