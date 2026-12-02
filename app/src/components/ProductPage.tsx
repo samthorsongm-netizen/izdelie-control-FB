@@ -3,8 +3,19 @@ import type { Repo } from '../data/repo'
 import { restoreSnapshot } from '../data/restore'
 import type { Item, Kind, Occurrence, Profile, Snapshot, StageId } from '../model/types'
 import { KIND_LABEL } from '../model/types'
-import { STAGE_BY_ID, hasStage, isOverdue, progressOf, statusOf } from '../model/stages'
-import { ancestorsOf, buildTree, canMoveInto, subtree, visibleRows, walk, type Node } from '../model/tree'
+import { STAGES, STAGE_BY_ID, hasStage, isOverdue, progressOf, statusOf } from '../model/stages'
+import {
+  ancestorsOf,
+  buildTree,
+  canMoveInto,
+  relatedOf,
+  siblingCopies,
+  subtree,
+  subtreeIds,
+  visibleRows,
+  walk,
+  type Node,
+} from '../model/tree'
 import { TreeTable } from './TreeTable'
 import { AddDialog, EditItemDialog, type AddPayload } from './ItemDialog'
 import { MoveDialog } from './MoveDialog'
@@ -15,17 +26,73 @@ import { Confirm } from './Modal'
 import { exportXlsx } from './exportXlsx'
 
 type StatusFilter = 'all' | 'done' | 'wip' | 'new'
+type Need = 'done' | 'todo'
 
 interface Filters {
   q: string
   kind: Kind | 'all'
   status: StatusFilter
-  mine: boolean
+  /** '' все, 'me' — мои, иначе имя ответственного */
+  who: string
   overdue: boolean
+  stage1: StageId | 'all'
+  need1: Need
+  stage2: StageId | 'all'
+  need2: Need
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const family = (k: Kind) => (k === 'assembly' || k === 'assembly_bch' ? 'asm' : k === 'purchased' ? 'buy' : 'part')
+const isAsm = (k: Kind) => k === 'assembly' || k === 'assembly_bch'
+
+/** Копии поддерева srcParentId переносим под dstParentId — структурой делимся между копиями. */
+function cloneChildren(occs: Occurrence[], srcParentId: string, dstParentId: string): Occurrence[] {
+  const out: Occurrence[] = []
+  const rec = (src: string, dst: string) => {
+    let sort = 1
+    for (const o of occs.filter((x) => x.parent_id === src).sort((a, b) => a.sort - b.sort)) {
+      const copy: Occurrence = { ...o, id: crypto.randomUUID(), parent_id: dst, sort: sort++ }
+      out.push(copy)
+      rec(o.id, copy.id)
+    }
+  }
+  rec(srcParentId, dstParentId)
+  return out
+}
+
+/**
+ * Один номер ТС = один состав. У всех вхождений сборки должен быть одинаковый набор
+ * компонентов: берём состав первой копии, добавляем уникальное из остальных,
+ * затем раскладываем эталон во все копии.
+ */
+function unifyComposition(occs: Occurrence[], itemId: string): Occurrence[] {
+  const parents = occs.filter((o) => o.item_id === itemId && o.parent_id !== null)
+  if (parents.length < 2) return occs
+  const primary = parents[0]
+
+  const seen = new Set(occs.filter((o) => o.parent_id === primary.id).map((o) => o.item_id))
+  const grown: Occurrence[] = []
+  for (const p of parents.slice(1)) {
+    for (const k of occs.filter((o) => o.parent_id === p.id)) {
+      if (seen.has(k.item_id)) continue
+      seen.add(k.item_id)
+      const root: Occurrence = { ...k, id: crypto.randomUUID(), parent_id: primary.id, sort: 900 + grown.length }
+      grown.push(root, ...cloneChildren(occs, k.id, root.id))
+    }
+  }
+  let base = [...occs, ...grown]
+
+  for (const p of parents.slice(1)) {
+    const drop = new Set<string>()
+    for (const o of base.filter((o) => o.parent_id === p.id)) {
+      drop.add(o.id)
+      for (const d of subtreeIds(base, o.id)) drop.add(d)
+    }
+    base = base.filter((o) => !drop.has(o.id))
+    base = [...base, ...cloneChildren(base, primary.id, p.id)]
+  }
+  return base
+}
 
 export function ProductPage({
   repo,
@@ -41,9 +108,20 @@ export function ProductPage({
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [error, setError] = useState('')
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null)
-  const [f, setF] = useState<Filters>({ q: '', kind: 'all', status: 'all', mine: false, overdue: false })
+  const [f, setF] = useState<Filters>({
+    q: '',
+    kind: 'all',
+    status: 'all',
+    who: '',
+    overdue: false,
+    stage1: 'all',
+    need1: 'todo',
+    stage2: 'all',
+    need2: 'todo',
+  })
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<string | null>(null)
+  const [flash, setFlash] = useState<string | null>(null)
   const [adding, setAdding] = useState<{ parent: string | null } | null>(null)
   const [editing, setEditing] = useState<Item | null>(null)
   const [moving, setMoving] = useState<Node | null>(null)
@@ -75,7 +153,6 @@ export function ProductPage({
       setSnap(s)
       setError('')
     } catch (e) {
-      // если данные уже на экране — фоновый сбой не должен рисовать баннер
       if (!hasData.current) setError(msg(e))
       throw e
     }
@@ -93,12 +170,12 @@ export function ProductPage({
   }, [repo])
 
   useEffect(() => {
-    // следующий опрос стартует только после завершения предыдущего
     const off = repo.subscribe(productId, () => reload())
     return () => off()
   }, [repo, productId, reload])
 
   const tree = useMemo(() => (snap ? buildTree(snap.items, snap.occurrences) : null), [snap])
+  const related = useMemo(() => (tree && selected ? relatedOf(tree, selected) : new Set<string>()), [tree, selected])
 
   const pushUndo = (label: string, before: Snapshot) => {
     undoRef.current.push({ label, before })
@@ -106,11 +183,7 @@ export function ProductPage({
     setUndoInfo({ label, n: undoRef.current.length })
   }
 
-  const commit = async (
-    label: string,
-    optimistic: (s: Snapshot) => Snapshot,
-    persist: () => Promise<void>,
-  ) => {
+  const commit = async (label: string, optimistic: (s: Snapshot) => Snapshot, persist: () => Promise<void>) => {
     if (!snap) return
     const before = snap
     setSnap(optimistic(before))
@@ -121,6 +194,18 @@ export function ProductPage({
     } catch (e) {
       setSnap(before)
       setToast({ text: msg(e), bad: true })
+    }
+  }
+
+  const syncOccs = async (before: Occurrence[], after: Occurrence[]) => {
+    const afterById = new Map(after.map((o) => [o.id, o]))
+    const beforeById = new Map(before.map((o) => [o.id, o]))
+    for (const o of before) if (!afterById.has(o.id)) await repo.deleteOcc(o.id)
+    for (const o of after) {
+      const b = beforeById.get(o.id)
+      if (!b) await repo.insertOcc(o)
+      else if (b.parent_id !== o.parent_id || b.item_id !== o.item_id || b.sort !== o.sort || b.qty !== o.qty)
+        await repo.updateOcc(o)
     }
   }
 
@@ -168,9 +253,7 @@ export function ProductPage({
     const oldParent = src.occ.parent_id
     const moved: Occurrence = { ...src.occ, parent_id: newParent }
 
-    const siblings = snap.occurrences
-      .filter((o) => o.parent_id === newParent && o.id !== srcId)
-      .sort((a, b) => a.sort - b.sort)
+    const siblings = snap.occurrences.filter((o) => o.parent_id === newParent && o.id !== srcId).sort((a, b) => a.sort - b.sort)
     const at = Math.max(0, siblings.findIndex((o) => o.id === targetId))
     const insertAt = pos === 'before' ? at : at + 1
     const ordered = [...siblings.slice(0, insertAt), moved, ...siblings.slice(insertAt)]
@@ -193,7 +276,6 @@ export function ProductPage({
     )
   }
 
-  /** Связь «относится к»: подсказка в дереве, структуру не меняет. */
   const setLink = (occ: Occurrence, itemId: string | null) => {
     setLinking(null)
     if (!snap) return
@@ -207,7 +289,6 @@ export function ProductPage({
     )
   }
 
-  /** Перейти к позиции: раскрыть ветку, сбросить фильтр, прокрутить к строке. */
   const goToItem = (itemId: string) => {
     if (!tree) return
     const occ = tree.usesOf.get(itemId)?.[0]
@@ -218,9 +299,12 @@ export function ProductPage({
       return n
     })
     setView('tree')
-    setF({ q: '', kind: 'all', status: 'all', mine: false, overdue: false })
+    setF({ q: '', kind: 'all', status: 'all', who: '', overdue: false, stage1: 'all', need1: 'todo', stage2: 'all', need2: 'todo' })
+    setSelected(occ.id)
     setTimeout(() => {
       document.querySelector(`[data-occ="${occ.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      setFlash(occ.id)
+      setTimeout(() => setFlash(null), 2200)
     }, 80)
   }
 
@@ -284,16 +368,30 @@ export function ProductPage({
       due_dwg: target.due_dwg || draft.due_dwg,
       stages,
     }
+
+    const before = snap.occurrences
+    let next: Occurrence[] = before.map((o) =>
+      o.item_id === draft.id
+        ? { ...o, item_id: target.id }
+        : o.link_item_id === draft.id
+          ? { ...o, link_item_id: target.id }
+          : o,
+    )
+    // одной цифрой — один состав: все вхождения объединённой сборки выравниваем
+    if (isAsm(merged.kind)) next = unifyComposition(next, target.id)
+
     await commit(
       `Объединено: ${merged.name}`,
       (s) => ({
         ...s,
         items: s.items.filter((i) => i.id !== draft.id).map((i) => (i.id === target.id ? merged : i)),
-        occurrences: s.occurrences.map((o) =>
-          o.item_id === draft.id ? { ...o, item_id: target.id } : o.link_item_id === draft.id ? { ...o, link_item_id: target.id } : o,
-        ),
+        occurrences: next,
       }),
-      () => repo.mergeItems(draft.id, target.id, merged),
+      async () => {
+        await repo.updateItem(merged)
+        await syncOccs(before, next)
+        await repo.deleteItem(draft.id)
+      },
     )
   }
 
@@ -332,17 +430,31 @@ export function ProductPage({
       sort,
       link_item_id: null,
     }
+
+    // копии той же сборки в других местах получают тот же компонент
+    const parentItemId = parentId ? snap.occurrences.find((o) => o.id === parentId)?.item_id : null
+    const copies = parentItemId
+      ? snap.occurrences.filter((o) => o.item_id === parentItemId && o.id !== parentId)
+      : []
+    const extra: Occurrence[] = copies.map((c) => ({
+      ...occ,
+      id: crypto.randomUUID(),
+      parent_id: c.id,
+      sort: snap.occurrences.filter((o) => o.parent_id === c.id).reduce((m, o) => Math.max(m, o.sort), 0) + 1,
+    }))
+
     const name = item?.name ?? snap.items.find((i) => i.id === itemId)?.name ?? ''
     await commit(
       `Добавлено: ${name}`,
       (s) => ({
         ...s,
         items: item ? [...s.items, item] : s.items,
-        occurrences: [...s.occurrences, occ],
+        occurrences: [...s.occurrences, occ, ...extra],
       }),
       async () => {
         if (item) await repo.insertItem(item)
         await repo.insertOcc(occ)
+        for (const o of extra) await repo.insertOcc(o)
       },
     )
     if (parentId) {
@@ -381,7 +493,6 @@ export function ProductPage({
     setDeleting(null)
     const nodes = subtree(node)
     const occIds = new Set(nodes.map((n) => n.occ.id))
-    const itemIds = new Set(nodes.map((n) => n.item.id))
 
     if (mode === 'promote') {
       const parentId = node.occ.parent_id
@@ -401,18 +512,34 @@ export function ProductPage({
       return
     }
 
+    // компонент, удалённый из одной копии сборки, уходит и из остальных
+    for (const nd of nodes) {
+      const pid = nd.occ.parent_id
+      if (!pid || occIds.has(pid)) continue
+      const parentItemId = tree?.byOcc.get(pid)?.item.id
+      if (!parentItemId) continue
+      for (const id of siblingCopies(snap.occurrences, parentItemId, nd.item.id)) {
+        if (occIds.has(id)) continue
+        occIds.add(id)
+        for (const d of subtreeIds(snap.occurrences, id)) occIds.add(d)
+      }
+    }
+
+    const removed = snap.occurrences.filter((o) => occIds.has(o.id))
+    const itemIds = new Set(removed.map((o) => o.item_id))
     const remaining = snap.occurrences.filter((o) => !occIds.has(o.id))
     const usedAfter = new Set(remaining.map((o) => o.item_id))
     const itemsToDelete = [...itemIds].filter((id) => !usedAfter.has(id))
+
     void commit(
-      `Удалено: ${node.item.name} (${nodes.length} поз.)`,
+      `Удалено: ${node.item.name} (${removed.length} поз.)`,
       (s) => ({
         ...s,
         occurrences: s.occurrences.filter((o) => !occIds.has(o.id)),
         items: s.items.filter((i) => !itemsToDelete.includes(i.id)),
       }),
       async () => {
-        for (const id of occIds) await repo.deleteOcc(id)
+        for (const o of removed) await repo.deleteOcc(o.id)
         for (const id of itemsToDelete) await repo.deleteItem(id)
       },
     )
@@ -463,17 +590,34 @@ export function ProductPage({
       if (q && !item.name.toLowerCase().includes(q) && !(item.designation ?? '').toLowerCase().includes(q)) return false
       if (f.kind !== 'all' && item.kind !== f.kind) return false
       if (f.status !== 'all' && statusOf(item) !== f.status) return false
-      if (f.mine) {
+      if (f.who) {
         const r = `${item.responsible_3d ?? ''} ${item.responsible_dwg ?? ''}`.toLowerCase()
-        if (!surname || !r.includes(surname)) return false
+        if (f.who === 'me') {
+          if (!surname || !r.includes(surname)) return false
+        } else if (!r.includes(f.who.toLowerCase())) return false
       }
       if (f.overdue && !isOverdue(item)) return false
+      const stageHit = (id: StageId | 'all', need: Need) => {
+        if (id === 'all') return true
+        if (!hasStage(item.kind, id)) return false
+        return need === 'done' ? !!item.stages[id] : !item.stages[id]
+      }
+      if (!stageHit(f.stage1, f.need1)) return false
+      if (!stageHit(f.stage2, f.need2)) return false
       return true
     },
     [f, surname],
   )
 
-  const activeFilter = !!(f.q || f.kind !== 'all' || f.status !== 'all' || f.mine || f.overdue)
+  const activeFilter = !!(
+    f.q ||
+    f.kind !== 'all' ||
+    f.status !== 'all' ||
+    f.who ||
+    f.overdue ||
+    f.stage1 !== 'all' ||
+    f.stage2 !== 'all'
+  )
 
   const rows: Node[] = useMemo(() => {
     if (!tree) return []
@@ -495,6 +639,17 @@ export function ProductPage({
     rec(tree.roots)
     return out
   }, [tree, collapsed, activeFilter, matches])
+
+  const stageOptions = (
+    <>
+      <option value="all">этап не важен</option>
+      {STAGES.map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.label}
+        </option>
+      ))}
+    </>
+  )
 
   const parentName = adding ? (adding.parent ? tree?.byOcc.get(adding.parent)?.item.name ?? '—' : 'Корень изделия') : ''
   if (!snap) return <div className="empty-state">{error || 'Загрузка…'}</div>
@@ -608,9 +763,19 @@ export function ProductPage({
               <option value="wip">В работе</option>
               <option value="done">Готово</option>
             </select>
-            <button className={`chip-toggle${f.mine ? ' on' : ''}`} onClick={() => setF({ ...f, mine: !f.mine })}>
-              Мои задачи
-            </button>
+            <select
+              value={f.who}
+              title="Чьи задачи показывать"
+              onChange={(e) => setF({ ...f, who: e.target.value })}
+            >
+              <option value="">Все ответственные</option>
+              <option value="me">Мои задачи</option>
+              {people.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
             <button className={`chip-toggle${f.overdue ? ' on' : ''}`} onClick={() => setF({ ...f, overdue: !f.overdue })}>
               Просроченные
             </button>
@@ -636,6 +801,35 @@ export function ProductPage({
             </span>
           </div>
 
+          <div className="toolbar">
+            <span className="small muted">Этапы:</span>
+            <select value={f.stage1} onChange={(e) => setF({ ...f, stage1: e.target.value as StageId | 'all' })}>
+              {stageOptions}
+            </select>
+            <select value={f.need1} onChange={(e) => setF({ ...f, need1: e.target.value as Need })}>
+              <option value="done">выполнен</option>
+              <option value="todo">не выполнен</option>
+            </select>
+            <span className="small muted">и</span>
+            <select value={f.stage2} onChange={(e) => setF({ ...f, stage2: e.target.value as StageId | 'all' })}>
+              {stageOptions}
+            </select>
+            <select value={f.need2} onChange={(e) => setF({ ...f, need2: e.target.value as Need })}>
+              <option value="done">выполнен</option>
+              <option value="todo">не выполнен</option>
+            </select>
+            {(f.stage1 !== 'all' || f.stage2 !== 'all' || f.who || f.overdue) && (
+              <button
+                className="btn sm"
+                onClick={() =>
+                  setF({ ...f, stage1: 'all', stage2: 'all', who: '', overdue: false })
+                }
+              >
+                Сбросить
+              </button>
+            )}
+          </div>
+
           {tree && (
             <TreeTable
               rows={rows}
@@ -646,6 +840,8 @@ export function ProductPage({
               collapsed={collapsed}
               q={f.q.trim()}
               selected={selected}
+              related={related}
+              flash={flash}
               onSelect={setSelected}
               onToggleCollapse={(id) =>
                 setCollapsed((c) => {
@@ -721,7 +917,8 @@ export function ProductPage({
                 позиции <b>{merging.target.name}</b>.
               </p>
               <p className="small muted">
-                <b>Объединить</b> — если это одна и та же деталь: вхождения съедутся в одну запись, отметки сложатся.
+                <b>Объединить</b> — если это одна и та же деталь: записи сольются в одну, составы сборок сложатся и
+                станут одинаковыми во всех местах.
                 <br />
                 <b>Обменять</b> — если номера просто перепутаны местами: у этой позиции станет{' '}
                 {merging.target.designation}, у второй — {merging.old}.
@@ -758,8 +955,9 @@ export function ProductPage({
                 {subtree(deleting).length - 1} вложенных позиций.
               </p>
               <p className="small muted">
-                «Удалить всё» уберёт сборку вместе с содержимым. «Поднять» — уберёт только её, а детали перейдут на
-                уровень выше. Сами позиции (отметки, сроки) сохранятся в изделии, их можно добавить обратно.
+                «Удалить всё» уберёт сборку вместе с содержимым. Из копий этой сборки в других местах компоненты тоже
+                исчезнут — состав у одного номера общий. «Поднять» — уберёт только её, а детали перейдут на уровень
+                выше.
               </p>
             </>
           }
