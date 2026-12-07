@@ -4,12 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Контроль разработки изделия</title>
-    <!-- DNS+TLS до Supabase начинаем заранее: экономит 200-500 мс на первом запросе -->
-    <link rel="preconnect" href="https://srmjwibpxcqorglbqaxs.supabase.co" crossorigin />
-    <link rel="dns-prefetch" href="https://srmjwibpxcqorglbqaxs.supabase.co" />
+    <!-- DNS+TLS до Firebase начинаем заранее: экономит время на первом запросе -->
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+    <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
+    <link rel="dns-prefetch" href="https://firestore.googleapis.com" />
   </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <!--
+      Подсветка связанных строк. Псевдокласс hover в основной таблице стилей
+      перекрывают только правила для .sel — поэтому .rel и .flash живут здесь,
+      последними в документе, и закрашивают все колонки, включая залипающую
+      с наименованием (у неё свой фон).
+    -->
+    <style>
+      table.grid tbody tr.rel td,
+      table.grid tbody tr.rel td.name-col {
+        background: rgba(96, 165, 250, 0.16);
+      }
+      table.grid tbody tr.flash td,
+      table.grid tbody tr.flash td.name-col {
+        background: rgba(250, 204, 21, 0.32);
+      }
+    </style>
   </body>
 </html>
