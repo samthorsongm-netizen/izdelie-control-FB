@@ -45,6 +45,18 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const family = (k: Kind) => (k === 'assembly' || k === 'assembly_bch' ? 'asm' : k === 'purchased' ? 'buy' : 'part')
 const isAsm = (k: Kind) => k === 'assembly' || k === 'assembly_bch'
 
+const EMPTY_FILTERS: Filters = {
+  q: '',
+  kind: 'all',
+  status: 'all',
+  who: '',
+  overdue: false,
+  stage1: 'all',
+  need1: 'todo',
+  stage2: 'all',
+  need2: 'todo',
+}
+
 /** Копии поддерева srcParentId переносим под dstParentId — структурой делимся между копиями. */
 function cloneChildren(occs: Occurrence[], srcParentId: string, dstParentId: string): Occurrence[] {
   const out: Occurrence[] = []
@@ -108,17 +120,7 @@ export function ProductPage({
   const [snap, setSnap] = useState<Snapshot | null>(null)
   const [error, setError] = useState('')
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null)
-  const [f, setF] = useState<Filters>({
-    q: '',
-    kind: 'all',
-    status: 'all',
-    who: '',
-    overdue: false,
-    stage1: 'all',
-    need1: 'todo',
-    stage2: 'all',
-    need2: 'todo',
-  })
+  const [f, setF] = useState<Filters>(EMPTY_FILTERS)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<string | null>(null)
   const [flash, setFlash] = useState<string | null>(null)
@@ -230,13 +232,26 @@ export function ProductPage({
     )
   }
 
+  /** Количество — часть состава: у копий сборки оно должно быть одинаковым. */
   const onQty = (occ: Occurrence, qty: number) => {
-    if (!canStructure) return
-    const next: Occurrence = { ...occ, qty }
+    if (!canStructure || !snap) return
+    const parentItemId = occ.parent_id ? snap.occurrences.find((o) => o.id === occ.parent_id)?.item_id : null
+    const copies = parentItemId
+      ? siblingCopies(snap.occurrences, parentItemId, occ.item_id).filter((id) => id !== occ.id)
+      : []
+
+    const changed = new Map<string, Occurrence>([[occ.id, { ...occ, qty }]])
+    for (const id of copies) {
+      const o = snap.occurrences.find((x) => x.id === id)
+      if (o) changed.set(id, { ...o, qty })
+    }
+
     void commit(
       `Количество: ${tree?.byOcc.get(occ.id)?.item.name ?? ''} — ${qty}`,
-      (s) => ({ ...s, occurrences: s.occurrences.map((o) => (o.id === occ.id ? next : o)) }),
-      () => repo.updateOcc(next),
+      (s) => ({ ...s, occurrences: s.occurrences.map((o) => changed.get(o.id) ?? o) }),
+      async () => {
+        for (const o of changed.values()) await repo.updateOcc(o)
+      },
     )
   }
 
@@ -260,11 +275,26 @@ export function ProductPage({
 
     const changed = new Map<string, Occurrence>()
     ordered.forEach((o, i) => changed.set(o.id, { ...o, sort: i + 1 }))
+
     if (oldParent !== newParent) {
       snap.occurrences
         .filter((o) => o.parent_id === oldParent && o.id !== srcId)
         .sort((a, b) => a.sort - b.sort)
         .forEach((o, i) => changed.set(o.id, { ...o, sort: i + 1 }))
+    } else {
+      // порядок компонентов — тоже часть состава: переставляем и в других копиях сборки
+      const parentItemId = tgt.item.id
+      const order = ordered.map((o) => o.item_id)
+      for (const cp of snap.occurrences.filter((o) => o.item_id === parentItemId && o.id !== newParent)) {
+        const kids = snap.occurrences.filter((o) => o.parent_id === cp.id)
+        const seq: Occurrence[] = []
+        for (const iid of order) {
+          const k = kids.find((x) => x.item_id === iid)
+          if (k) seq.push(k)
+        }
+        for (const k of kids) if (!order.includes(k.item_id)) seq.push(k)
+        seq.forEach((k, i) => changed.set(k.id, { ...k, sort: i + 1 }))
+      }
     }
 
     void commit(
@@ -299,7 +329,7 @@ export function ProductPage({
       return n
     })
     setView('tree')
-    setF({ q: '', kind: 'all', status: 'all', who: '', overdue: false, stage1: 'all', need1: 'todo', stage2: 'all', need2: 'todo' })
+    setF(EMPTY_FILTERS)
     setSelected(occ.id)
     setTimeout(() => {
       document.querySelector(`[data-occ="${occ.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -377,7 +407,6 @@ export function ProductPage({
           ? { ...o, link_item_id: target.id }
           : o,
     )
-    // одной цифрой — один состав: все вхождения объединённой сборки выравниваем
     if (isAsm(merged.kind)) next = unifyComposition(next, target.id)
 
     await commit(
@@ -431,7 +460,6 @@ export function ProductPage({
       link_item_id: null,
     }
 
-    // копии той же сборки в других местах получают тот же компонент
     const parentItemId = parentId ? snap.occurrences.find((o) => o.id === parentId)?.item_id : null
     const copies = parentItemId
       ? snap.occurrences.filter((o) => o.item_id === parentItemId && o.id !== parentId)
@@ -512,7 +540,6 @@ export function ProductPage({
       return
     }
 
-    // компонент, удалённый из одной копии сборки, уходит и из остальных
     for (const nd of nodes) {
       const pid = nd.occ.parent_id
       if (!pid || occIds.has(pid)) continue
@@ -763,11 +790,7 @@ export function ProductPage({
               <option value="wip">В работе</option>
               <option value="done">Готово</option>
             </select>
-            <select
-              value={f.who}
-              title="Чьи задачи показывать"
-              onChange={(e) => setF({ ...f, who: e.target.value })}
-            >
+            <select value={f.who} title="Чьи задачи показывать" onChange={(e) => setF({ ...f, who: e.target.value })}>
               <option value="">Все ответственные</option>
               <option value="me">Мои задачи</option>
               {people.map((p) => (
@@ -819,12 +842,7 @@ export function ProductPage({
               <option value="todo">не выполнен</option>
             </select>
             {(f.stage1 !== 'all' || f.stage2 !== 'all' || f.who || f.overdue) && (
-              <button
-                className="btn sm"
-                onClick={() =>
-                  setF({ ...f, stage1: 'all', stage2: 'all', who: '', overdue: false })
-                }
-              >
+              <button className="btn sm" onClick={() => setF({ ...f, stage1: 'all', stage2: 'all', who: '', overdue: false })}>
                 Сбросить
               </button>
             )}
