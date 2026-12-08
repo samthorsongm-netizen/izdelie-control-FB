@@ -8,6 +8,7 @@ import {
   ancestorsOf,
   buildTree,
   canMoveInto,
+  pathTitles,
   relatedOf,
   siblingCopies,
   subtree,
@@ -17,6 +18,7 @@ import {
   type Node,
 } from '../model/tree'
 import { TreeTable } from './TreeTable'
+import { LinkedTable, type LinkedRow } from './LinkedTable'
 import { AddDialog, EditItemDialog, type AddPayload } from './ItemDialog'
 import { MoveDialog } from './MoveDialog'
 import { HistoryDialog, UsageDialog } from './InfoDialogs'
@@ -179,6 +181,43 @@ export function ProductPage({
   const tree = useMemo(() => (snap ? buildTree(snap.items, snap.occurrences) : null), [snap])
   const related = useMemo(() => (tree && selected ? relatedOf(tree, selected) : new Set<string>()), [tree, selected])
 
+  /**
+   * Компоненты, у которых есть ссылка «относится к» на найденную позицию.
+   * Фильтры на них не действуют: смысл — увидеть всё, что привязано к искомому.
+   */
+  const linkedRows: LinkedRow[] = useMemo(() => {
+    const q = f.q.trim().toLowerCase()
+    if (!tree || !snap || !q) return []
+    const targets = snap.items.filter(
+      (i) => i.name.toLowerCase().includes(q) || (i.designation ?? '').toLowerCase().includes(q),
+    )
+    if (!targets.length) return []
+    const ids = new Set(targets.map((t) => t.id))
+
+    const seen = new Map<string, LinkedRow>()
+    for (const occ of snap.occurrences) {
+      const targetId = occ.link_item_id
+      if (!targetId || !ids.has(targetId)) continue
+      const node = tree.byOcc.get(occ.id)
+      if (!node) continue
+      const key = `${occ.item_id}|${targetId}`
+      const prev = seen.get(key)
+      if (prev) {
+        prev.qty += occ.qty
+        continue
+      }
+      const parent = node.occ.parent_id ? tree.byOcc.get(node.occ.parent_id) : null
+      seen.set(key, {
+        id: key,
+        item: node.item,
+        target: tree.byItemId.get(targetId),
+        qty: occ.qty,
+        place: parent ? pathTitles(tree, parent.occ).join(' → ') : 'корень изделия',
+      })
+    }
+    return [...seen.values()].sort((a, b) => a.item.name.localeCompare(b.item.name, 'ru'))
+  }, [tree, snap, f.q])
+
   const pushUndo = (label: string, before: Snapshot) => {
     undoRef.current.push({ label, before })
     if (undoRef.current.length > 10) undoRef.current.shift()
@@ -282,7 +321,6 @@ export function ProductPage({
         .sort((a, b) => a.sort - b.sort)
         .forEach((o, i) => changed.set(o.id, { ...o, sort: i + 1 }))
     } else {
-      // порядок компонентов — тоже часть состава: переставляем и в других копиях сборки
       const parentItemId = tgt.item.id
       const order = ordered.map((o) => o.item_id)
       for (const cp of snap.occurrences.filter((o) => o.item_id === parentItemId && o.id !== newParent)) {
@@ -881,6 +919,8 @@ export function ProductPage({
               onGoTo={goToItem}
             />
           )}
+
+          <LinkedTable rows={linkedRows} onGoTo={goToItem} />
         </>
       )}
 
