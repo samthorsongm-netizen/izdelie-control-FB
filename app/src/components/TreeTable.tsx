@@ -164,6 +164,14 @@ function Tick({ on, applicable, onClick, disabled }: { on: boolean; applicable: 
 export function TreeTable(p: TreeTableProps) {
   const [dragId, setDragId] = useState<string | null>(null)
   const [over, setOver] = useState<{ id: string; pos: 'before' | 'after' } | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  /** Клик по названию или номеру — в буфер обмена, с короткой вспышкой. */
+  const copy = (text: string) => {
+    void navigator.clipboard?.writeText(text).catch(() => {})
+    setCopied(text)
+    setTimeout(() => setCopied((c) => (c === text ? null : c)), 800)
+  }
 
   return (
     <div className="table-wrap">
@@ -278,14 +286,35 @@ export function TreeTable(p: TreeTableProps) {
                       {n.children.length ? (p.collapsed.has(n.occ.id) ? '▸' : '▾') : '·'}
                     </span>
                     {/* название сжимается, номер и ссылка остаются видимыми */}
-                    <span className="name-text" style={{ flex: '1 1 auto', minWidth: 0 }} title={item.name}>
+                    <span
+                      className="name-text"
+                      style={{
+                        flex: '1 1 auto',
+                        minWidth: 0,
+                        cursor: 'copy',
+                        background: copied === item.name ? 'rgba(34, 197, 94, 0.35)' : undefined,
+                      }}
+                      title={`${item.name} — нажмите, чтобы скопировать`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        copy(item.name)
+                      }}
+                    >
                       <Highlight text={item.name} q={p.q} />
                     </span>
                     {item.designation && (
                       <span
                         className="designation"
-                        style={{ flex: '0 0 auto' }}
-                        title={`Номер ТС: ${item.designation}`}
+                        style={{
+                          flex: '0 0 auto',
+                          cursor: 'copy',
+                          background: copied === item.designation ? 'rgba(34, 197, 94, 0.35)' : undefined,
+                        }}
+                        title={`Номер ТС: ${item.designation} — нажмите, чтобы скопировать`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          copy(item.designation!)
+                        }}
                       >
                         <Highlight text={item.designation} q={p.q} />
                       </span>
@@ -479,7 +508,7 @@ export function TreeTable(p: TreeTableProps) {
         <div className="row" style={{ padding: '10px 12px', borderTop: '1px solid var(--line-soft)' }}>
           <span className="small muted">
             Строк: {p.rows.length}. Тащить за ⠿ — переставить; «⇄» — в другую сборку; «🔗» — к чему относится; «+» —
-            внутрь.
+            внутрь. Клик по названию или номеру — копирует в буфер.
           </span>
         </div>
       )}
