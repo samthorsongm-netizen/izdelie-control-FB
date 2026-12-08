@@ -13,19 +13,21 @@
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <!--
-      Подсветка связанных строк. Псевдокласс hover в основной таблице стилей
-      перекрывают только правила для .sel — поэтому .rel и .flash живут здесь,
-      последними в документе, и закрашивают все колонки, включая залипающую
-      с наименованием (у неё свой фон).
+      Подсветка связанных строк. Фон ОБЯЗАН быть непрозрачным: колонка
+      с наименованием залипает и лежит поверх остальных ячеек, сквозь
+      полупрозрачную заливку просвечивал текст нижних колонок.
+      color-mix подмешивает акцент в фон панели и сам подстраивается под тему.
     -->
     <style>
       table.grid tbody tr.rel td,
       table.grid tbody tr.rel td.name-col {
-        background: rgba(96, 165, 250, 0.16);
+        background: var(--accent-soft);
+        background: color-mix(in srgb, var(--accent) 22%, var(--panel));
       }
       table.grid tbody tr.flash td,
       table.grid tbody tr.flash td.name-col {
-        background: rgba(250, 204, 21, 0.32);
+        background: #f3e7b8;
+        background: color-mix(in srgb, #facc15 40%, var(--panel));
       }
     </style>
   </body>
