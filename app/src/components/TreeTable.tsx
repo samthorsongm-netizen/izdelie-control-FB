@@ -31,6 +31,9 @@ export interface TreeTableProps {
   onGoTo: (itemId: string) => void
 }
 
+/** Фон ячейки после копирования: тоже непрозрачный, иначе текст просвечивает. */
+const COPIED_BG = 'color-mix(in srgb, #22c55e 40%, var(--panel))'
+
 function Highlight({ text, q }: { text: string; q: string }) {
   if (!q) return <>{text}</>
   const i = text.toLowerCase().indexOf(q.toLowerCase())
@@ -232,18 +235,12 @@ export function TreeTable(p: TreeTableProps) {
                 className={[
                   isSel ? 'sel' : '',
                   isRel ? 'rel' : '',
+                  isFlash ? 'flash' : '',
                   n.depth === 0 ? 'root' : '',
                   dropPos === 'before' ? 'drop-before' : dropPos === 'after' ? 'drop-after' : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
-                style={
-                  isFlash
-                    ? { background: 'rgba(250, 204, 21, 0.30)' }
-                    : isRel
-                      ? { background: 'rgba(96, 165, 250, 0.13)' }
-                      : undefined
-                }
                 onClick={() => p.onSelect(n.occ.id)}
                 onDragOver={(e) => {
                   if (!canDropHere) return
@@ -292,7 +289,7 @@ export function TreeTable(p: TreeTableProps) {
                         flex: '1 1 auto',
                         minWidth: 0,
                         cursor: 'copy',
-                        background: copied === item.name ? 'rgba(34, 197, 94, 0.35)' : undefined,
+                        background: copied === item.name ? COPIED_BG : undefined,
                       }}
                       title={`${item.name} — нажмите, чтобы скопировать`}
                       onClick={(e) => {
@@ -308,7 +305,7 @@ export function TreeTable(p: TreeTableProps) {
                         style={{
                           flex: '0 0 auto',
                           cursor: 'copy',
-                          background: copied === item.designation ? 'rgba(34, 197, 94, 0.35)' : undefined,
+                          background: copied === item.designation ? COPIED_BG : undefined,
                         }}
                         title={`Номер ТС: ${item.designation} — нажмите, чтобы скопировать`}
                         onClick={(e) => {
