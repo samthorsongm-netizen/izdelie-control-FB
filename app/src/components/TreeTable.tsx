@@ -187,7 +187,7 @@ export function TreeTable(p: TreeTableProps) {
             <th colSpan={3}>3D</th>
             <th colSpan={3}>ЧЕРТЁЖ</th>
             <th colSpan={7}>ОСТАЛЬНЫЕ ЭТАПЫ</th>
-            <th>ЗАКУПКА</th>
+            <th colSpan={2}>ЗАКУПКА</th>
             <th colSpan={2}>ГОТОВНОСТЬ</th>
             <th />
           </tr>
@@ -209,6 +209,7 @@ export function TreeTable(p: TreeTableProps) {
             <th className="c">ЧМ черт.</th>
             <th className="c">Извещ.</th>
             <th className="c">Закод.</th>
+            <th className="c" title="Ограничено">Огр.</th>
             <th>Готовность</th>
             <th className="c">Статус</th>
             <th />
@@ -445,6 +446,14 @@ export function TreeTable(p: TreeTableProps) {
                     onClick={() => p.onToggleStage(n, 'st_coded')}
                   />
                 </td>
+                <td className="c">
+                  <Tick
+                    on={!!item.stages.st_limited}
+                    applicable={hasStage(item.kind, 'st_limited')}
+                    disabled={!p.canEdit}
+                    onClick={() => p.onToggleStage(n, 'st_limited')}
+                  />
+                </td>
 
                 <td>
                   <div className="bar" title={`Свои этапы: ${Math.round(pr.own * 100)}%${n.children.length ? `, с детьми: ${Math.round(pr.withChildren * 100)}%` : ''}`}>
@@ -494,7 +503,7 @@ export function TreeTable(p: TreeTableProps) {
           })}
           {p.rows.length === 0 && (
             <tr>
-              <td colSpan={20}>
+              <td colSpan={21}>
                 <div className="empty-state">Ничего не найдено под фильтр.</div>
               </td>
             </tr>
