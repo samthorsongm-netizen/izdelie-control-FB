@@ -22,6 +22,7 @@ export const STAGES: StageDef[] = [
   { id: 'st_cm_dwg', label: 'Чекмейт чертежа', short: 'ЧМ черт.', group: 'other', kinds: ['assembly', 'part'] },
   { id: 'st_notice', label: 'Добавлено в извещение', short: 'Извещ.', group: 'other', kinds: ['assembly', 'assembly_bch', 'part', 'part_bch'] },
   { id: 'st_coded', label: 'Закодировано', short: 'Закод.', group: 'buy', kinds: ['purchased'] },
+  { id: 'st_limited', label: 'Ограничено', short: 'Огр.', group: 'buy', kinds: ['purchased'] },
 ]
 
 export const STAGE_BY_ID = Object.fromEntries(STAGES.map((s) => [s.id, s])) as Record<StageId, StageDef>

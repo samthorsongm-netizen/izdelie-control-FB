@@ -21,6 +21,7 @@ export type StageId =
   | 'st_cm_dwg'
   | 'st_notice'
   | 'st_coded'
+  | 'st_limited'
 
 export type Stages = Partial<Record<StageId, boolean>>
 
